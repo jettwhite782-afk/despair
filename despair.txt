@@ -1,0 +1,204 @@
+using UnityEngine;
+using Unity.Netcode;
+using System.Collections.Generic;
+
+
+public enum Role
+{
+Survivor,
+Murderer
+}
+
+
+public class MansionGame : NetworkBehaviour
+{
+public static MansionGame Instance;
+
+
+[Header("Game Settings")]
+public GameObject deadBodyPrefab;
+
+
+private List<PlayerController> players = new List<PlayerController>();
+
+
+void Awake()
+{
+Instance = this;
+}
+
+
+public void RegisterPlayer(PlayerController player)
+{
+if (!players.Contains(player))
+players.Add(player);
+}
+
+
+public override void OnNetworkSpawn()
+{
+if (IsServer)
+Invoke(nameof(AssignRoles), 2f);
+}
+
+
+void AssignRoles()
+{
+if (players.Count == 0) return;
+
+
+int murdererIndex = Random.Range(0, players.Count);
+
+
+for (int i = 0; i < players.Count; i++)
+{
+players[i].role.Value =
+(i == murdererIndex) ? Role.Murderer : Role.Survivor;
+}
+}
+
+
+public void CheckWinCondition()
+{
+if (!IsServer) return;
+
+
+int survivors = 0;
+int murderers = 0;
+
+
+foreach (var p in players)
+{
+if (!p.IsAlive.Value) continue;
+
+
+if (p.role.Value == Role.Survivor) survivors++;
+if (p.role.Value == Role.Murderer) murderers++;
+}
+
+
+if (survivors == 0)
+Debug.Log("Murderer Wins!");
+
+
+if (murderers == 0)
+Debug.Log("Survivors Win!");
+}
+}
+
+
+public class PlayerController : NetworkBehaviour
+{
+[Header("Network Data")]
+public NetworkVariable<int> currentRoomID = new NetworkVariable<int>(-1);
+public NetworkVariable<Role> role = new NetworkVariable<Role>();
+public NetworkVariable<bool> IsAlive = new NetworkVariable<bool>(true);
+
+
+void Start()
+{
+MansionGame.Instance.RegisterPlayer(this);
+}
+
+
+void Update()
+{
+if (!IsOwner) return;
+
+
+UpdateVisibility();
+}
+
+
+void UpdateVisibility()
+{
+foreach (var player in FindObjectsOfType<PlayerController>())
+{
+if (player == this) continue;
+
+
+bool sameRoom =
+player.currentRoomID.Value == currentRoomID.Value &&
+player.IsAlive.Value;
+
+
+player.gameObject.SetActive(sameRoom);
+}
+}
+
+
+[ServerRpc]
+public void ChangeRoomServerRpc(int roomID)
+{
+currentRoomID.Value = roomID;
+}
+
+
+[ServerRpc]
+public void AttemptKillServerRpc(ulong targetID)
+{
+if (role.Value != Role.Murderer) return;
+if (!IsAlive.Value) return;
+
+
+if (NetworkManager.Singleton.SpawnManager.SpawnedObjects
+.TryGetValue(targetID, out NetworkObject targetObj))
+{
+PlayerController target =
+targetObj.GetComponent<PlayerController>();
+
+
+if (target.IsAlive.Value &&
+target.currentRoomID.Value == currentRoomID.Value)
+{
+target.Die();
+}
+}
+}
+
+
+void Die()
+{
+if (!IsServer) return;
+
+
+IsAlive.Value = false;
+
+
+if (MansionGame.Instance.deadBodyPrefab != null)
+{
+GameObject body =
+Instantiate(MansionGame.Instance.deadBodyPrefab,
+transform.position,
+Quaternion.identity);
+
+
+body.GetComponent<NetworkObject>().Spawn();
+}
+
+
+gameObject.SetActive(false);
+
+
+MansionGame.Instance.CheckWinCondition();
+}
+}
+
+
+public class RoomTrigger : MonoBehaviour
+{
+public int roomID;
+
+
+private void OnTriggerEnter(Collider other)
+{
+PlayerController player =
+other.GetComponent<PlayerController>();
+
+
+if (player != null && player.IsOwner)
+{
+player.ChangeRoomServerRpc(roomID);
+}
+}
+}
